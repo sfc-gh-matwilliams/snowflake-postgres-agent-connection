@@ -105,7 +105,8 @@ app.py  ────────────────────────
 | `sp_ops.py` | Python wrappers that CALL stored procedures and parse JSON results |
 | `sp_setup.sql` | DDL to create all 11 permanent stored procedures |
 | `snowflake_ops.py` | Snowflake connection helpers (local dev only) |
-| `pg_ops.py` | Reference: original psycopg2 logic (now lives inside SPs) |
+| `pg_ops_reference.py` | Reference: original psycopg2 logic (now lives inside SPs) |
+| `app_sis_reference.py` | Reference: legacy SiS entry point (superseded by app.py auto-detect) |
 
 ---
 
@@ -119,18 +120,23 @@ policy that allows only Snowflake warehouse egress IPs:
 ```sql
 -- Get your account's egress IP ranges
 SELECT SYSTEM$GET_SNOWFLAKE_EGRESS_IP_RANGES();
--- Returns: [{"ipv4_prefix":"153.45.56.0/24",...}, {"ipv4_prefix":"153.45.67.0/24",...}]
+-- Returns something like: [{"ipv4_prefix":"<x.x.x.0/24>",...}, {"ipv4_prefix":"<y.y.y.0/24>",...}]
 
--- Create the ingress rule (only warehouse compute can connect)
-CREATE OR REPLACE NETWORK RULE AGENTIC_ANALYTICS_VHOL.PUBLIC.PGPOOL_INGRESS_RULE
+-- Create the ingress rule using the returned CIDR ranges
+CREATE OR REPLACE NETWORK RULE <your_db>.<your_schema>.PGPOOL_INGRESS_RULE
   TYPE = IPV4
   MODE = POSTGRES_INGRESS
-  VALUE_LIST = ('153.45.56.0/24', '153.45.67.0/24');
+  VALUE_LIST = ('<egress_cidr_1>', '<egress_cidr_2>');
 
 -- Create the network policy
 CREATE OR REPLACE NETWORK POLICY PGPOOL_INGRESS_POLICY
-  ALLOWED_NETWORK_RULE_LIST = ('AGENTIC_ANALYTICS_VHOL.PUBLIC.PGPOOL_INGRESS_RULE');
+  ALLOWED_NETWORK_RULE_LIST = ('<your_db>.<your_schema>.PGPOOL_INGRESS_RULE');
 ```
+
+> **Important:** The egress IPs are specific to your Snowflake account and region. Always
+> call `SYSTEM$GET_SNOWFLAKE_EGRESS_IP_RANGES()` to get the correct values — do not hardcode
+> IPs from another account. Note the expiry date in the response and update the rule before
+> then.
 
 This policy is attached to every Postgres instance at creation time via `pool_manager.py`:
 ```python
@@ -144,14 +150,15 @@ Use a wildcard to automatically cover any new instances:
 
 ```sql
 -- Egress rule: allows SPs to connect to any Postgres instance in this account
-CREATE OR REPLACE NETWORK RULE AGENTIC_ANALYTICS_VHOL.PUBLIC.POSTGRES_EGRESS_RULE
+-- Find your account + region suffix from any existing instance's hostname
+CREATE OR REPLACE NETWORK RULE <your_db>.<your_schema>.POSTGRES_EGRESS_RULE
   TYPE = HOST_PORT
   MODE = EGRESS
-  VALUE_LIST = ('*.sfsenorthamerica-jpmc-hol.us-west-2.aws.postgres.snowflake.app:5432');
+  VALUE_LIST = ('*.<account_id>.<region>.aws.postgres.snowflake.app:5432');
 
 -- External access integration (referenced by SPs that use psycopg2)
 CREATE OR REPLACE EXTERNAL ACCESS INTEGRATION POSTGRES_EGRESS_ACCESS
-  ALLOWED_NETWORK_RULES = (AGENTIC_ANALYTICS_VHOL.PUBLIC.POSTGRES_EGRESS_RULE)
+  ALLOWED_NETWORK_RULES = (<your_db>.<your_schema>.POSTGRES_EGRESS_RULE)
   ENABLED = TRUE;
 ```
 
@@ -163,8 +170,8 @@ are automatically reachable — no manual hostname additions when scaling out.
 Run `sp_setup.sql` to create all 11 permanent stored procedures:
 
 ```sql
-USE SCHEMA AGENTIC_ANALYTICS_VHOL.PUBLIC;
--- Then execute sp_setup.sql (or run each CREATE PROCEDURE statement individually)
+USE SCHEMA <your_db>.<your_schema>;
+-- Then execute sp_setup.sql — update the schema references at the top of the file first
 ```
 
 See [Stored Procedures Reference](#stored-procedures-reference) below for details on each SP.
@@ -174,7 +181,7 @@ See [Stored Procedures Reference](#stored-procedures-reference) below for detail
 The SPs run on warehouse compute. For concurrent sessions, enable multi-cluster:
 
 ```sql
-ALTER WAREHOUSE SE_WH SET MAX_CLUSTER_COUNT = 4;
+ALTER WAREHOUSE <your_warehouse> SET MAX_CLUSTER_COUNT = 4;
 ```
 
 This auto-scales the warehouse when multiple concurrent SP calls queue up.
@@ -206,7 +213,7 @@ This auto-scales the warehouse when multiple concurrent SP calls queue up.
 
 ## Stored Procedures Reference
 
-All procedures are in `AGENTIC_ANALYTICS_VHOL.PUBLIC` and return JSON strings.
+All procedures are in the schema you configure in `sp_ops.py` (`_SP_SCHEMA`) and return JSON strings.
 
 ### Session Operations (use psycopg2 + POSTGRES_EGRESS_ACCESS)
 
@@ -222,7 +229,7 @@ All procedures are in `AGENTIC_ANALYTICS_VHOL.PUBLIC` and return JSON strings.
 | Procedure | Parameters | What It Does | Called From |
 |---|---|---|---|
 | `create_pg_instance` | name, compute_family, storage_gb, network_policy | `CREATE POSTGRES INSTANCE`, returns host + credentials + SSL cert | `orchestrator._provision_instance` |
-| `rotate_pg_credentials` | name, propagation_delay | `RESET ACCESS` + wait for propagation + return new creds | `orchestrator._import_existing_instances` |
+| `rotate_pg_credentials` | name, propagation_delay | `RESET ACCESS` + wait for propagation + return new creds | `orchestrator._import_existing_instances`, `orchestrator._resume_instance` |
 | `get_pg_instance_state` | name | `SHOW POSTGRES INSTANCES LIKE` → returns state string | `orchestrator._check_provisioning_instances` |
 | `show_pg_instances` | (none) | `SHOW POSTGRES INSTANCES` → returns all instances as JSON | `orchestrator._import_existing_instances` |
 | `suspend_pg_instance` | name | `ALTER ... SUSPEND` | `orchestrator._decommission_instance` |
