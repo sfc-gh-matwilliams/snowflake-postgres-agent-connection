@@ -1,0 +1,13 @@
+# Local development (running app.py directly with streamlit run)
+streamlit>=1.33.0
+snowflake-connector-python>=3.0.0
+plotly>=5.0.0
+pandas
+psycopg2-binary  # only needed locally (SiS uses stored procedures, not direct psycopg2)
+
+# Streamlit in Snowflake (SiS) — add to pyproject.toml dependencies:
+# streamlit[snowflake]
+# snowflake-connector-python>=3.0.0
+# plotly>=5.0.0
+# pandas
+# (psycopg2 is NOT required — all Postgres connections go through stored procedures)
